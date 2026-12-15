@@ -162,7 +162,7 @@
     const nama = b.tab.map((t) => t.nama);
     const aktif = nama.includes(jalurPilih) ? jalurPilih : nama[0];
     let h = `<div class="jalur"><div class="jl-tab" role="tablist">${nama.map((n) => `<button role="tab" data-jl="${esc(n)}" aria-selected="${n === aktif}" class="${n === aktif ? "aktif" : ""}">${esc(n)}</button>`).join("")}</div>`;
-    b.tab.forEach((t) => { h += `<div class="jl-isi" data-jlp="${esc(t.nama)}" ${t.nama === aktif ? "" : "hidden"}>${t.blok.map((x) => RENDER[x.t](x)).join("")}</div>`; });
+    b.tab.forEach((t) => { h += `<div class="jl-isi" data-jlp="${esc(t.nama)}" ${t.nama === aktif ? "" : "hidden"}>${t.blok.map((x) => rBlok(x)).join("")}</div>`; });
     return h + "</div>";
   }
 
@@ -254,151 +254,179 @@
     return `<div class="kartu posisi"><div class="pos-baris">${chip}</div>${b.masuk || b.keluar ? `<div class="pos-io"><div><b>Masuk</b>${b.masuk}</div><div><b>Keluar</b>${b.keluar}</div></div>` : ""}</div>`;
   }
 
-  // ---------- polinomial ----------
-  function kali(A, B) {
-    const out = [];
-    A.forEach((x) => B.forEach((y) => out.push({ c: x.c * y.c, lag: x.lag + y.lag, parts: x.parts.concat(y.parts) })));
-    return out;
-  }
-  const satu = () => [{ c: 1, lag: 0, parts: [] }];
-  function faktor(kind, sym, koef, step) {
-    // 1 - k1 B^step - k2 B^2step ...
-    const f = [{ c: 1, lag: 0, parts: [] }];
-    koef.forEach((k, i) => f.push({ c: -k, lag: step * (i + 1), parts: [{ kind, sym: sym ? `${sym}_${i + 1}` : "", sgn: -1, lag: step * (i + 1) }] }));
-    return f;
-  }
-  function kelompok(terms) {
+  // ---------- perakit v2: bangun model bertahap ----------
+  const texBpow = (l) => (l === 0 ? "" : l === 1 ? "B" : `B^{${l}}`);
+  const SYM = ["phi1", "phi2", "Phi1", "theta1", "theta2", "Theta1"];
+  const SYMTEX = { phi1: "\\phi_1", phi2: "\\phi_2", Phi1: "\\Phi_1", theta1: "\\theta_1", theta2: "\\theta_2", Theta1: "\\Theta_1" };
+  const KOMP = {
+    ar: { lab: "AR", ket: "\\((1-\\phi B)\\) di kiri", warna: WARNA.ar },
+    d: { lab: "Differencing", ket: "\\((1-B)\\) di kiri", warna: WARNA.d },
+    ma: { lab: "MA", ket: "\\((1-\\theta B)\\) di kanan", warna: WARNA.ma },
+    sar: { lab: "SAR", ket: "\\((1-\\Phi B^{12})\\) di kiri", warna: WARNA.sar },
+    sd: { lab: "Diff musiman", ket: "\\((1-B^{12})\\) di kiri", warna: WARNA.sd },
+    sma: { lab: "SMA", ket: "\\((1-\\Theta B^{12})\\) di kanan", warna: WARNA.sma },
+  };
+  const BATAS = { ar: 2, d: 2, ma: 2, sar: 1, sd: 1, sma: 1 };
+  const monoKey = (m) => SYM.filter((s) => m[s]).map((s) => s + m[s]).join("*");
+  function pMul(A, B) {
     const g = {};
-    terms.forEach((t) => { (g[t.lag] = g[t.lag] || { lag: t.lag, c: 0, prod: [] }); g[t.lag].c += t.c; g[t.lag].prod.push(t); });
-    return Object.values(g).sort((a, b) => a.lag - b.lag);
+    A.forEach((x) => B.forEach((y) => {
+      const m = { ...x.m }; Object.entries(y.m).forEach(([s, e]) => { m[s] = (m[s] || 0) + e; });
+      const lag = x.lag + y.lag, k = lag + "|" + monoKey(m);
+      if (!g[k]) g[k] = { lag, c: 0, m }; g[k].c += x.c * y.c;
+    }));
+    return Object.values(g).filter((t) => t.c !== 0);
   }
-  function texBpow(l) { return l === 0 ? "" : l === 1 ? "B" : `B^{${l}}`; }
-  function texProd(t) {
-    if (!t.parts.length) return "1";
-    return t.parts.map((p) => `\\color{${WARNA[p.kind]}}{(-${p.sym}${texBpow(p.lag)})}`).join("");
+  const pSatu = () => [{ lag: 0, c: 1, m: {} }];
+  const pFak = (lag, sym) => [{ lag: 0, c: 1, m: {} }, { lag, c: -1, m: sym ? { [sym]: 1 } : {} }];
+  function stDari(urut) { const st = { p: 0, d: 0, q: 0, P: 0, D: 0, Q: 0 }; urut.forEach((k) => { st[{ ar: "p", d: "d", ma: "q", sar: "P", sd: "D", sma: "Q" }[k]]++; }); return st; }
+  function polis(st) {
+    let L = pSatu(), M = pSatu();
+    for (let i = 1; i <= st.p; i++) L = pMul(L, pFak(i, "phi" + i));
+    if (st.P) L = pMul(L, pFak(12, "Phi1"));
+    for (let i = 0; i < st.d; i++) L = pMul(L, pFak(1));
+    if (st.D) L = pMul(L, pFak(12));
+    for (let i = 1; i <= st.q; i++) M = pMul(M, pFak(i, "theta" + i));
+    if (st.Q) M = pMul(M, pFak(12, "Theta1"));
+    return { L, M };
   }
-  function texKoefSim(prods) {
-    // koefisien simbolik dari jumlah hasil kali, tanda ikut
-    const suku = prods.map((t) => {
-      const sg = t.parts.reduce((s, p) => s * p.sgn, 1);
-      const sy = t.parts.map((p) => p.sym).filter(Boolean).join("");
-      return { sg, sy: sy || "1" };
+  const monoTex = (m) => SYM.filter((s) => m[s]).map((s) => SYMTEX[s] + (m[s] > 1 ? `^${m[s]}` : "")).join("");
+  function kelompokLag(terms, balik) {
+    const g = {};
+    terms.filter((t) => t.lag > 0).forEach((t) => { (g[t.lag] = g[t.lag] || []).push({ c: balik ? -t.c : t.c, m: t.m }); });
+    return Object.keys(g).map(Number).sort((a, b) => a - b).map((lag) => ({ lag, mono: g[lag].sort((a, b) => Object.keys(a.m).length - Object.keys(b.m).length) }));
+  }
+  function koefSym(mono) {
+    let it = mono.slice();
+    let tanda = "+";
+    if (it.every((x) => x.c < 0)) { tanda = "-"; it = it.map((x) => ({ c: -x.c, m: x.m })); }
+    else if (it[0].c < 0) { const j = it.findIndex((x) => x.c > 0); it.unshift(it.splice(j, 1)[0]); }
+    const s = it.map((x, i) => { const sy = monoTex(x.m), mag = Math.abs(x.c); return (x.c < 0 ? "-" : i ? "+" : "") + ((mag !== 1 || !sy) ? mag : "") + sy; }).join("");
+    if (it.length > 1) return [tanda, `(${s})`];
+    if (s.startsWith("-")) return [tanda === "+" ? "-" : "+", s.slice(1)];
+    return [tanda, s];
+  }
+  const nilaiMono = (x, v) => x.c * Object.entries(x.m).reduce((a, [s, e]) => a * Math.pow(v[s] || 0, e), 1);
+  function rakit(urut, v, ln, konst) {
+    const st = stDari(urut), { L, M } = polis(st);
+    const Y = ln ? "\\ln Y" : (st.d + st.D === 0 && !konst ? "\\tilde Y" : "Y");
+    const gY = kelompokLag(L, true), gA = kelompokLag(M, false);
+    const sym = { Y: {}, A: {} }, num = { Y: [], A: [] };
+    gY.forEach((g) => { sym.Y[g.lag] = koefSym(g.mono); num.Y.push({ lag: g.lag, c: g.mono.reduce((a, x) => a + nilaiMono(x, v), 0) }); });
+    gA.forEach((g) => { sym.A[g.lag] = koefSym(g.mono); num.A.push({ lag: g.lag, c: g.mono.reduce((a, x) => a + nilaiMono(x, v), 0) }); });
+    return { st, Y, sym, num };
+  }
+  function opTex(st) {
+    const op = (n, sym, kind, step) => n ? `\\color{${WARNA[kind]}}{(1${[...Array(n)].map((_, i) => `-${sym}_${i + 1}${texBpow(step * (i + 1))}`).join("")})}` : "";
+    const df = (n, kind, step) => n ? `\\color{${WARNA[kind]}}{(1-${texBpow(step)})${n > 1 ? `^{${n}}` : ""}}` : "";
+    return [op(st.p, "\\phi", "ar", 1) + op(st.P, "\\Phi", "sar", 12) + df(st.d, "d", 1) + df(st.D, "sd", 12), op(st.q, "\\theta", "ma", 1) + op(st.Q, "\\Theta", "sma", 12)];
+  }
+  function eqSym(R, lama, konst) {
+    const hl = (s, baru) => (baru ? `\\color{#a3472b}{${s}}` : s);
+    let s = "", first = true;
+    Object.keys(R.sym.Y).map(Number).sort((a, b) => a - b).forEach((lag) => {
+      const [tg, tx] = R.sym.Y[lag]; const t = `${tg === "-" ? "-" : first ? "" : "+"}${tx === "1" ? "" : tx}${R.Y}_{t-${lag}}`;
+      s += hl(t, lama && (!lama.Y[lag] || lama.Y[lag].join("") !== R.sym.Y[lag].join(""))); first = false;
     });
-    let s = "";
-    suku.forEach((x, i) => { s += (x.sg < 0 ? "-" : i ? "+" : "") + x.sy; });
-    return s;
+    s += (s ? "+" : "") + "a_t";
+    Object.keys(R.sym.A).map(Number).sort((a, b) => a - b).forEach((lag) => {
+      const [tg, tx] = R.sym.A[lag]; const t = `${tg}${tx === "1" ? "" : tx}a_{t-${lag}}`;
+      s += hl(t, lama && (!lama.A[lag] || lama.A[lag].join("") !== R.sym.A[lag].join("")));
+    });
+    return `${R.Y}_t=${konst ? "\\delta+" : ""}${s}`;
   }
-  function ambilState(box) {
-    const g = (k) => parseInt(box.querySelector(`[data-o="${k}"]`).value, 10) || 0;
-    const st = { p: g("p"), d: g("d"), q: g("q"), P: g("P"), D: g("D"), Q: g("Q"), S: parseInt(box.querySelector('[data-o="S"]').value, 10) || 12 };
-    st.ln = box.querySelector('[data-o="ln"]').checked;
-    st.konst = box.querySelector('[data-o="konst"]').checked;
-    const v = (k) => { const el = box.querySelector(`[data-k="${k}"]`); return el ? parseFloat(String(el.value).replace(",", ".").replace("−", "-")) || 0 : 0; };
-    st.phi = [...Array(st.p)].map((_, i) => v("phi" + (i + 1)));
-    st.theta = [...Array(st.q)].map((_, i) => v("theta" + (i + 1)));
-    st.Phi = [...Array(st.P)].map((_, i) => v("Phi" + (i + 1)));
-    st.Theta = [...Array(st.Q)].map((_, i) => v("Theta" + (i + 1)));
-    st.delta = v("delta");
-    return st;
+  function eqNum(R, konst, delta) {
+    let s = "", first = true;
+    R.num.Y.forEach((x) => { if (Math.abs(x.c) < 1e-12) return; s += `${x.c < 0 ? "-" : first ? "" : "+"}${satuK(x.c)}${R.Y}_{t-${x.lag}}`; first = false; });
+    s += (s ? "+" : "") + "a_t";
+    R.num.A.forEach((x) => { if (Math.abs(x.c) < 1e-12) return; s += `${x.c < 0 ? "-" : "+"}${satuK(x.c)}a_{t-${x.lag}}`; });
+    return `${R.Y}_t=${konst ? fx4(delta) + "+" : ""}${s}`;
+  }
+  const namaModel = (st) => `\\text{ARIMA}(${st.p},${st.d},${st.q})${st.P + st.D + st.Q ? `(${st.P},${st.D},${st.Q})_{12}` : ""}`;
+  function aturan(k, st) {
+    const t = { ar: [`\\phi_${st.p}`, st.p], d: ["1", 1], ma: [`\\theta_${st.q}`, st.q], sar: ["\\Phi_1", 12], sd: ["1", 12], sma: ["\\Theta_1", 12] }[k];
+    const [a, lag] = t, Y = st.Y;
+    if (k === "ma" || k === "sma") return `Menambah \\((1-${a}B${lag > 1 ? `^{${lag}}` : ""})\\) di kanan. Pola: (1) muncul suku \\(-${a}\\,a_{t-${lag}}\\); (2) setiap suku \\(a\\) lama \\(m\\,a_{t-L}\\) memunculkan pasangan \\(-${a}\\,m\\,a_{t-L-${lag}}\\); (3) suku dengan lag sama dijumlah.`;
+    return `Menambah \\((1-${a === "1" ? "" : a}B${lag > 1 ? `^{${lag}}` : ""})\\) di kiri. Pola: (1) muncul suku \\(+${a === "1" ? "" : a}\\,${Y}_{t-${lag}}\\); (2) setiap suku \\(${Y}\\) lama \\(c\\,${Y}_{t-L}\\) memunculkan pasangan \\(-${a === "1" ? "" : a}\\,c\\,${Y}_{t-L-${lag}}\\); (3) suku dengan lag sama dijumlah.`;
   }
   function blokPerakit(b) {
     const id = "pr" + Math.random().toString(36).slice(2, 7);
     window.__PERAKIT = window.__PERAKIT || {};
     window.__PERAKIT[id] = b;
-    const sel = (k, max, lab) => `<label class="pr-o"><span>${lab}</span><select data-o="${k}">${[...Array(max + 1)].map((_, i) => `<option>${i}</option>`).join("")}</select></label>`;
-    return `<div class="kartu perakit" data-perakit="${id}"><div class="jdl">${b.judul || "Perakit model"}</div>
-      <div class="pr-preset tengah">${(b.preset || []).map((p, i) => `<button class="tbl alt kecil" data-preset="${i}">${esc(p.nama)}</button>`).join("")}</div>
-      <div class="pr-orde"><div class="pr-grp"><b>Reguler</b>${sel("p", 3, "p (AR)")}${sel("d", 2, "d (diff)")}${sel("q", 3, "q (MA)")}</div>
-      <div class="pr-grp"><b>Musiman</b>${sel("P", 2, "P (SAR)")}${sel("D", 1, "D (diff)")}${sel("Q", 2, "Q (SMA)")}<label class="pr-o"><span>S</span><select data-o="S"><option>12</option><option>4</option><option>7</option></select></label></div>
-      <div class="pr-grp"><b>Pilihan</b><label class="pr-c"><input type="checkbox" data-o="ln"> Data ln</label><label class="pr-c"><input type="checkbox" data-o="konst"> Pakai konstanta δ</label></div></div>
-      <div class="pr-koef"></div>
-      <div class="pr-hasil"></div>
-      <div class="pr-waktu"></div>
-      <div class="pr-ramal"></div></div>`;
+    return `<div class="kartu perakit" data-perakit="${id}"><div class="jdl">${b.judul || "Perakit model bertahap"}</div>
+      ${(b.preset || []).length > 1 ? `<div class="pr-preset tengah"><span class="mu">Contoh siap pakai</span>${b.preset.map((p, i) => `<button class="tbl alt kecil" data-preset="${i}">${esc(p.nama)}</button>`).join("")}</div>` : ""}
+      <div class="pr-tambah tengah">${Object.entries(KOMP).map(([k, x]) => `<button class="tbl kecil pr-btn" data-tambah="${k}" style="--w:${x.warna}">+ ${x.lab}<small>${x.ket}</small></button>`).join("")}</div>
+      <div class="tengah pr-aksi"><button class="tbl alt kecil" data-hapus>Hapus komponen terakhir</button> <button class="tbl alt kecil" data-reset>Mulai dari \\(Y_t=a_t\\)</button>
+      <label class="pr-c"><input type="checkbox" data-o="ln"> Data ln</label><label class="pr-c"><input type="checkbox" data-o="konst"> Pakai konstanta δ</label></div>
+      <div class="pr-koef"></div><div class="pr-tiga"></div><div class="pr-riwayat"></div><div class="pr-waktu"></div><div class="pr-ramal"></div></div>`;
   }
-  function isiKoef(box, nilai) {
-    const st = ambilState(box);
-    const inp = (k, lab, warna) => `<label class="pr-k" style="--w:${warna}"><span>${katex(lab)}</span><input data-k="${k}" inputmode="decimal" value="${nilai && nilai[k] !== undefined ? nilai[k] : ""}"></label>`;
+  function koefInput(box) {
+    const st = stDari(box.__urut), v = box.__v;
+    const inp = (k, lab, w) => `<label class="pr-k" style="--w:${w}"><span>${katex(lab)}</span><input data-k="${k}" inputmode="decimal" value="${v[k] ?? ""}"></label>`;
     let h = "";
-    st.phi.forEach((_, i) => { h += inp("phi" + (i + 1), `\\phi_${i + 1}`, WARNA.ar); });
-    st.Phi.forEach((_, i) => { h += inp("Phi" + (i + 1), `\\Phi_${i + 1}`, WARNA.sar); });
-    st.theta.forEach((_, i) => { h += inp("theta" + (i + 1), `\\theta_${i + 1}`, WARNA.ma); });
-    st.Theta.forEach((_, i) => { h += inp("Theta" + (i + 1), `\\Theta_${i + 1}`, WARNA.sma); });
-    if (st.konst) h += inp("delta", "\\delta", WARNA.k);
-    box.querySelector(".pr-koef").innerHTML = h ? `<div class="lbl tengah">Koefisien dari kolom Coef output Minitab (tanda apa adanya)</div><div class="pr-kgrid">${h}</div>` : "";
-    tipeset(box.querySelector(".pr-koef"));
+    for (let i = 1; i <= st.p; i++) h += inp("phi" + i, `\\phi_${i}`, WARNA.ar);
+    if (st.P) h += inp("Phi1", "\\Phi_1", WARNA.sar);
+    for (let i = 1; i <= st.q; i++) h += inp("theta" + i, `\\theta_${i}`, WARNA.ma);
+    if (st.Q) h += inp("Theta1", "\\Theta_1", WARNA.sma);
+    if (box.__konst) h += inp("delta", "\\delta", WARNA.k);
+    box.querySelector(".pr-koef").innerHTML = h ? `<div class="lbl tengah">Angka dari kolom Coef output Minitab, tanda apa adanya</div><div class="pr-kgrid">${h}</div>` : "";
   }
-  function hitungPerakit(box, isiData) {
-    const st = ambilState(box);
-    const S = st.S;
-    const Ysim = st.ln ? "\\ln Y" : (st.d + st.D === 0 && !st.konst ? "\\tilde Y" : "Y");
-    let AR = satu();
-    const fAR = st.p ? faktor("ar", "\\phi", st.phi, 1) : null, fSAR = st.P ? faktor("sar", "\\Phi", st.Phi, S) : null;
-    if (fAR) AR = kali(AR, fAR);
-    if (fSAR) AR = kali(AR, fSAR);
-    for (let i = 0; i < st.d; i++) AR = kali(AR, [{ c: 1, lag: 0, parts: [] }, { c: -1, lag: 1, parts: [{ kind: "d", sym: "", sgn: -1, lag: 1 }] }]);
-    for (let i = 0; i < st.D; i++) AR = kali(AR, [{ c: 1, lag: 0, parts: [] }, { c: -1, lag: S, parts: [{ kind: "sd", sym: "", sgn: -1, lag: S }] }]);
-    let MA = satu();
-    if (st.q) MA = kali(MA, faktor("ma", "\\theta", st.theta, 1));
-    if (st.Q) MA = kali(MA, faktor("sma", "\\Theta", st.Theta, S));
-    const gAR = kelompok(AR).filter((g) => g.lag > 0), gMA = kelompok(MA).filter((g) => g.lag > 0);
-    // bentuk operator
-    const opPol = (kind, sym, k, step) => k.length ? `\\color{${WARNA[kind]}}{\\left(1${k.map((_, i) => `-${sym}_${i + 1}${texBpow(step * (i + 1))}`).join("")}\\right)}` : "";
-    const opD = (n, kind, step) => n ? `\\color{${WARNA[kind]}}{(1-${texBpow(step)})${n > 1 ? `^{${n}}` : ""}}` : "";
-    const kiri = opPol("ar", "\\phi", st.phi, 1) + opPol("sar", "\\Phi", st.Phi, S) + opD(st.d, "d", 1) + opD(st.D, "sd", S);
-    const kanan = opPol("ma", "\\theta", st.theta, 1) + opPol("sma", "\\Theta", st.Theta, S);
-    const delta = st.konst ? "\\color{" + WARNA.k + "}{\\delta}+" : "";
-    let h = `<div class="pr-langkah"><span class="pr-no">1</span><div><b>Bentuk operator</b> dari orde (${st.p},${st.d},${st.q})${st.P + st.D + st.Q ? `(${st.P},${st.D},${st.Q})<sub>${S}</sub>` : ""}<div class="rumus">\\[${kiri || ""}${Ysim}_t = ${delta}${kanan || ""}a_t\\]</div>
-      <div class="pr-leg">${[["ar", "AR reguler"], ["sar", "AR musiman"], ["d", "differencing"], ["sd", "differencing musiman"], ["ma", "MA reguler"], ["sma", "MA musiman"]].map(([k, t]) => `<span><i style="background:${WARNA[k]}"></i>${t}</span>`).join("")}</div></div></div>`;
-    // tabel penjabaran
-    const baris = (g, sisi) => {
-      const asal = g.prod.map((t) => katex(texProd(t))).join(" + ");
-      const sim = texKoefSim(g.prod);
-      const pindah = sisi === "Y" ? -g.c : -g.c;
-      return `<tr><td>${katex(texBpow(g.lag))}</td><td class="kiri">${asal}</td><td>${katex(sim)}</td><td>${fmt(g.c)}</td><td>${katex(`${pindah < 0 ? "-" : "+"}${satuK(pindah)}${sisi === "Y" ? Ysim : "a"}_{t-${g.lag}}`)}</td></tr>`;
-    };
-    if (gAR.length) h += `<div class="pr-langkah"><span class="pr-no">2</span><div><b>Kalikan semua operator ruas kiri</b>, lalu kumpulkan pangkat ${katex("B")} yang sama. Kolom terakhir sudah dipindah ke ruas kanan (tanda dibalik).
-      <div class="gulir"><table class="t"><thead><tr><th>Pangkat</th><th>Berasal dari hasil kali</th><th>Koefisien</th><th>Angka</th><th>Masuk persamaan</th></tr></thead><tbody>${gAR.map((g) => baris(g, "Y")).join("")}</tbody></table></div></div></div>`;
-    if (gMA.length) h += `<div class="pr-langkah"><span class="pr-no">${gAR.length ? 3 : 2}</span><div><b>Kalikan operator ruas kanan</b> (MA). Suku ${katex("a")} tidak dipindah, tandanya tetap.
-      <div class="gulir"><table class="t"><thead><tr><th>Pangkat</th><th>Berasal dari hasil kali</th><th>Koefisien</th><th>Angka</th><th>Masuk persamaan</th></tr></thead><tbody>${gMA.map((g) => {
-        const asal = g.prod.map((t) => katex(texProd(t))).join(" + ");
-        return `<tr><td>${katex(texBpow(g.lag))}</td><td class="kiri">${asal}</td><td>${katex(texKoefSim(g.prod))}</td><td>${fmt(g.c)}</td><td>${katex(`${g.c < 0 ? "-" : "+"}${satuK(g.c)}a_{t-${g.lag}}`)}</td></tr>`;
-      }).join("")}</tbody></table></div></div></div>`;
-    // persamaan akhir
-    const sukuY = gAR.filter((g) => Math.abs(g.c) > 1e-12).map((g) => ({ lag: g.lag, c: -g.c }));
-    const sukuA = gMA.filter((g) => Math.abs(g.c) > 1e-12).map((g) => ({ lag: g.lag, c: g.c }));
-    const term = (c, s, i) => `${c < 0 ? "-" : i ? "+" : ""}${Math.abs(Math.abs(c) - 1) < 1e-12 ? "" : fx4(Math.abs(c)) + "\\,"}${s}`;
-    const kananY = sukuY.map((x, i) => term(x.c, `${Ysim}_{t-${x.lag}}`, i)).join("");
-    const kananA = sukuA.map((x) => term(x.c, `a_{t-${x.lag}}`, 1)).join("");
-    const symY = gAR.filter((g) => g.prod.length).map((g, i) => { const s = texKoefSim(g.prod); return `${i ? "+" : ""}\\left(${s.startsWith("-") ? s.slice(1).replace(/-/g, "§").replace(/\+/g, "-").replace(/§/g, "+") : "-" + s}\\right)${Ysim}_{t-${g.lag}}`; }).join("");
-    h += `<div class="pr-langkah"><span class="pr-no">${(gAR.length ? 1 : 0) + (gMA.length ? 1 : 0) + 2}</span><div><b>Persamaan akhir</b>, semua kecuali ${katex(Ysim + "_t")} ada di kanan.
-      <div class="rumus">\\[${Ysim}_t = ${st.konst ? fmtTex(st.delta) + "+" : ""}${kananY || ""}${kananY ? "+" : ""}a_t${kananA}\\]</div>
-      ${st.d + st.D > 0 ? `<p class="tengah mu">Cek cepat. Jumlah koefisien ${katex(Ysim)} di kanan = ${fmt(sukuY.reduce((s, x) => s + x.c, 0), 4)}, untuk model dengan differencing harus 1.</p>` : ""}</div></div>`;
-    box.querySelector(".pr-hasil").innerHTML = h;
-    // garis waktu
-    const lagY = sukuY.map((x) => x.lag), lagA = sukuA.map((x) => x.lag);
-    const maxL = Math.max(1, ...lagY, ...lagA);
-    let w = `<div class="lbl tengah">Garis waktu, nilai masa lalu yang dipakai untuk membentuk ${katex(Ysim + "_t")}</div><div class="gulir"><table class="pr-tl"><tbody>`;
+  function bacaKoef(box) {
+    box.querySelectorAll("[data-k]").forEach((el) => { const x = parseFloat(String(el.value).replace(",", ".").replace("−", "-")); box.__v[el.dataset.k] = isNaN(x) ? 0 : x; });
+  }
+  function gambarPerakit(box, isiData) {
+    const urut = box.__urut, v = box.__v, ln = box.__ln, konst = box.__konst;
+    const R = rakit(urut, v, ln, konst), st = R.st;
+    const lama = urut.length ? rakit(urut.slice(0, -1), v, ln, konst).sym : null;
+    const [ki, ka] = opTex(st);
+    const akhir = urut[urut.length - 1];
+    let h = `<div class="pr-baris"><span class="pr-no">1</span><div><b>Model umum</b> ${katex(namaModel(st))}<div class="rumus">\\[${ki || ""}${R.Y}_t=${konst ? "\\delta+" : ""}${ka || ""}a_t\\]</div></div></div>
+      <div class="pr-baris"><span class="pr-no">2</span><div><b>Model tanpa angka</b>${akhir ? `, suku yang berubah karena ${KOMP[akhir].lab} berwarna merah` : ""}<div class="rumus">\\[${eqSym(R, lama, konst)}\\]</div>
+      ${akhir ? `<p class="pr-pola">${aturan(akhir, { ...st, Y: R.Y })}</p>` : `<p class="pr-pola tengah">Tekan salah satu tombol + di atas untuk menambah komponen.</p>`}</div></div>
+      <div class="pr-baris"><span class="pr-no">3</span><div><b>Model akhir</b><div class="rumus">\\[${eqNum(R, konst, v.delta || 0)}\\]</div>
+      ${st.d + st.D > 0 ? `<p class="tengah mu">Cek cepat. Jumlah koefisien ${katex(R.Y)} di kanan harus 1, di sini ${fmt(R.num.Y.reduce((s, x) => s + x.c, 0), 4).replace(".", ",")}.</p>` : ""}</div></div>`;
+    box.querySelector(".pr-tiga").innerHTML = h;
+    // riwayat
+    let rw = "";
+    for (let i = 1; i <= urut.length; i++) { const Ri = rakit(urut.slice(0, i), v, ln, konst); rw += `<li><span class="pr-chip" style="--w:${KOMP[urut[i - 1]].warna}">+ ${KOMP[urut[i - 1]].lab}</span> ${katex(eqSym(Ri, null, konst))}</li>`; }
+    box.querySelector(".pr-riwayat").innerHTML = urut.length ? `<details ${urut.length > 1 ? "open" : ""}><summary>Riwayat, model setiap kali komponen ditambah</summary><ol class="pr-rw">${rw}</ol></details>` : "";
+    // garis waktu dan kalkulator
+    const sukuY = R.num.Y.filter((x) => Math.abs(x.c) > 1e-12), sukuA = R.num.A.filter((x) => Math.abs(x.c) > 1e-12);
+    const Ysim = R.Y;
+    const maxL = Math.max(1, ...sukuY.map((x) => x.lag), ...sukuA.map((x) => x.lag));
     const kol = [...Array(maxL + 1)].map((_, i) => maxL - i);
+    let w = `<div class="lbl tengah">Garis waktu, nilai masa lalu yang dipakai untuk membentuk ${katex(Ysim + "_t")}</div><div class="gulir"><table class="pr-tl"><tbody>`;
     w += `<tr><th></th>${kol.map((k) => `<th>${k ? "t−" + k : "t"}</th>`).join("")}</tr>`;
     w += `<tr><th>${katex(Ysim)}</th>${kol.map((k) => { const s = sukuY.find((x) => x.lag === k); return `<td class="${k === 0 ? "pr-t0" : s ? "pr-pakai" : ""}">${k === 0 ? "?" : s ? fmt(s.c, 3) : ""}</td>`; }).join("")}</tr>`;
-    w += `<tr><th>${katex("a")}</th>${kol.map((k) => { const s = sukuA.find((x) => x.lag === k); return `<td class="${k === 0 ? "pr-a0" : s ? "pr-pakai-a" : ""}">${k === 0 ? "1" : s ? fmt(s.c, 3) : ""}</td>`; }).join("")}</tr>`;
-    w += `</tbody></table></div>`;
-    box.querySelector(".pr-waktu").innerHTML = w;
-    // kalkulator ramalan
+    w += `<tr><th>${katex("a")}</th>${kol.map((k) => { const s = sukuA.find((x) => x.lag === k); return `<td class="${k === 0 ? "pr-a0" : s ? "pr-pakai-a" : ""}">${k === 0 ? "1" : s ? fmt(s.c, 3) : ""}</td>`; }).join("")}</tr></tbody></table></div>`;
+    box.querySelector(".pr-waktu").innerHTML = urut.length ? w : "";
     const butuhY = new Set(), butuhA = new Set();
-    for (let hh = 1; hh <= 3; hh++) { lagY.forEach((k) => { const j = hh - k; if (j <= 0) butuhY.add(j); }); lagA.forEach((k) => { const j = hh - k; if (j <= 0) butuhA.add(j); }); }
-    const lab = (j, s) => `${s}_{n${j === 0 ? "" : j < 0 ? j : "+" + j}}`;
-    const lamaY = box.__dataY || {}, lamaA = box.__dataA || {};
-    const pre = isiData || {};
-    const inp = (s, j, v) => `<label class="pr-k" style="--w:${s === "a" ? WARNA.ma : WARNA.ar}"><span>${katex(lab(j, s === "a" ? "a" : Ysim))}</span><input data-${s === "a" ? "ra" : "ry"}="${j}" inputmode="decimal" value="${v ?? ""}"></label>`;
+    for (let hh = 1; hh <= 3; hh++) { sukuY.forEach((x) => { const j = hh - x.lag; if (j <= 0) butuhY.add(j); }); sukuA.forEach((x) => { const j = hh - x.lag; if (j <= 0) butuhA.add(j); }); }
+    const lab = (j, s) => `${s}_{n${j === 0 ? "" : j}}`;
+    const lamaY = box.__dataY || {}, lamaA = box.__dataA || {}, pre = isiData || {};
+    const inp = (s, j, val) => `<label class="pr-k" style="--w:${s === "a" ? WARNA.ma : WARNA.ar}"><span>${katex(lab(j, s === "a" ? "a" : Ysim))}</span><input data-${s === "a" ? "ra" : "ry"}="${j}" inputmode="decimal" value="${val ?? ""}"></label>`;
     const sY = [...butuhY].sort((a, b) => b - a), sA = [...butuhA].sort((a, b) => b - a);
-    let r = `<div class="pr-langkah"><span class="pr-no">★</span><div><b>Kalkulator ramalan dan bukti</b>. Isi data terakhir ${katex("(n)")} dan residual terakhir dari kolom RESI Minitab. Ramalan ke depan memakai ${katex("a")} masa depan = 0.
-      <div class="pr-kgrid">${sY.map((j) => inp("y", j, pre.y && pre.y[-j + 1] !== undefined ? pre.y[-j + 1] : lamaY[j])).join("")}${sA.map((j) => inp("a", j, pre.a && pre.a[-j + 1] !== undefined ? pre.a[-j + 1] : lamaA[j])).join("")}</div>
-      <div class="tengah"><button class="tbl" data-ramal>Hitung ramalan 3 langkah</button></div><div class="pr-out"></div></div></div>`;
-    box.querySelector(".pr-ramal").innerHTML = r;
-    box.__model = { sukuY, sukuA, st, Ysim };
+    box.querySelector(".pr-ramal").innerHTML = urut.length ? `<div class="pr-baris"><span class="pr-no">★</span><div><b>Kalkulator ramalan dan bukti</b>. Isi data terakhir dan residual terakhir (kolom RESI Minitab). Ramalan memakai ${katex("a")} masa depan = 0.
+      <div class="pr-kgrid">${sY.map((j) => inp("y", j, pre.y && pre.y[1 - j] !== undefined ? pre.y[1 - j] : lamaY[j])).join("")}${sA.map((j) => inp("a", j, pre.a && pre.a[1 - j] !== undefined ? pre.a[1 - j] : lamaA[j])).join("")}</div>
+      <div class="tengah"><button class="tbl" data-ramal>Hitung ramalan 3 langkah</button></div><div class="pr-out"></div></div></div>` : "";
+    box.__model = { sukuY, sukuA, st: { konst, delta: v.delta || 0, ln }, Ysim };
     tipeset(box);
+  }
+  function terapPreset(box, p) {
+    const u = [];
+    for (let i = 0; i < (p.p || 0); i++) u.push("ar");
+    for (let i = 0; i < (p.d || 0); i++) u.push("d");
+    for (let i = 0; i < (p.q || 0); i++) u.push("ma");
+    if (p.P) u.push("sar"); if (p.D) u.push("sd"); if (p.Q) u.push("sma");
+    box.__urut = u; box.__ln = !!p.ln; box.__konst = p.delta !== undefined;
+    box.__v = {};
+    (p.phi || []).forEach((x, i) => { box.__v["phi" + (i + 1)] = x; });
+    (p.theta || []).forEach((x, i) => { box.__v["theta" + (i + 1)] = x; });
+    if (p.Phi) box.__v.Phi1 = p.Phi[0]; if (p.Theta) box.__v.Theta1 = p.Theta[0];
+    if (p.delta !== undefined) box.__v.delta = p.delta;
+    box.querySelector('[data-o="ln"]').checked = box.__ln; box.querySelector('[data-o="konst"]').checked = box.__konst;
+    box.__dataY = {}; box.__dataA = {};
+    koefInput(box); gambarPerakit(box, { y: p.y, a: p.a });
   }
   function hitungRamal(box) {
     const { sukuY, sukuA, st, Ysim } = box.__model;
@@ -424,22 +452,6 @@
     out.innerHTML = `<div class="kertas"><div class="kt-jd">Bukti di lembar jawaban (cukup langkah pertama)</div><div class="kt-isi">${h}</div></div>`;
     tipeset(out);
   }
-  function terapPreset(box, p) {
-    ["p", "d", "q", "P", "D", "Q"].forEach((k) => { box.querySelector(`[data-o="${k}"]`).value = p[k] || 0; });
-    box.querySelector('[data-o="S"]').value = p.S || 12;
-    box.querySelector('[data-o="ln"]').checked = !!p.ln;
-    box.querySelector('[data-o="konst"]').checked = p.delta !== undefined;
-    const nilai = {};
-    (p.phi || []).forEach((v, i) => { nilai["phi" + (i + 1)] = v; });
-    (p.theta || []).forEach((v, i) => { nilai["theta" + (i + 1)] = v; });
-    (p.Phi || []).forEach((v, i) => { nilai["Phi" + (i + 1)] = v; });
-    (p.Theta || []).forEach((v, i) => { nilai["Theta" + (i + 1)] = v; });
-    if (p.delta !== undefined) nilai.delta = p.delta;
-    isiKoef(box, nilai);
-    box.__dataY = {}; box.__dataA = {};
-    hitungPerakit(box, { y: p.y, a: p.a });
-  }
-
   // ---------- simulator ACF/PACF ----------
   const SIM_MODEL = {
     "AR(1)": { k: [["phi1", "\\phi_1", 0.7]], f: (v) => ({ ar: [v.phi1], ma: [] }) },
@@ -596,13 +608,26 @@
     root.querySelectorAll(".alir .gulir").forEach((g) => requestAnimationFrame(() => { g.scrollLeft = (g.scrollWidth - g.clientWidth) / 2; }));
     root.querySelectorAll("[data-perakit]").forEach((box) => {
       const b = window.__PERAKIT[box.dataset.perakit];
-      terapPreset(box, (b.preset || [])[b.awal || 0] || { p: 1, d: 1, q: 0, phi: [0.5] });
+      const AWAL = { phi1: 0.5, phi2: 0.2, theta1: 0.4, theta2: 0.2, Phi1: 0.5, Theta1: 0.6, delta: 1 };
+      terapPreset(box, (b.preset || [])[b.awal || 0] || {});
       box.addEventListener("change", (e) => {
-        if (e.target.matches("[data-o]")) { isiKoef(box, {}); hitungPerakit(box); }
-        else if (e.target.matches("[data-k]")) hitungPerakit(box);
+        if (e.target.matches('[data-o="ln"]')) { box.__ln = e.target.checked; gambarPerakit(box); }
+        else if (e.target.matches('[data-o="konst"]')) { box.__konst = e.target.checked; if (box.__konst && box.__v.delta === undefined) box.__v.delta = AWAL.delta; koefInput(box); gambarPerakit(box); }
+        else if (e.target.matches("[data-k]")) { bacaKoef(box); gambarPerakit(box); }
       });
       box.addEventListener("click", (e) => {
-        const p = e.target.closest("[data-preset]"); if (p) terapPreset(box, b.preset[+p.dataset.preset]);
+        const p = e.target.closest("[data-preset]"); if (p) { terapPreset(box, b.preset[+p.dataset.preset]); return; }
+        const t = e.target.closest("[data-tambah]");
+        if (t) {
+          const k = t.dataset.tambah, n = box.__urut.filter((x) => x === k).length;
+          if (n >= BATAS[k]) return;
+          bacaKoef(box); box.__urut.push(k);
+          const st = stDari(box.__urut), key = { ar: "phi" + st.p, ma: "theta" + st.q, sar: "Phi1", sma: "Theta1" }[k];
+          if (key && box.__v[key] === undefined) box.__v[key] = AWAL[key];
+          koefInput(box); gambarPerakit(box); return;
+        }
+        if (e.target.closest("[data-hapus]")) { box.__urut.pop(); koefInput(box); gambarPerakit(box); return; }
+        if (e.target.closest("[data-reset]")) { box.__urut = []; koefInput(box); gambarPerakit(box); return; }
         if (e.target.closest("[data-ramal]")) hitungRamal(box);
       });
     });
@@ -642,7 +667,38 @@
     st.innerHTML = ok ? `<span class="naik">Tersalin.</span> Tempel dengan Ctrl+V.` : `<span class="turun">Browser menolak menyalin.</span> Blok teks di bawah lalu Ctrl+C.`;
     if (!ok) { const pre = t.closest(".salin").querySelector(".salin-pratinjau"); pre.textContent = d[t.dataset.mode]; }
   });
-  const VIS = { salin: blokSalin, alir: blokAlir, posisi: blokPosisi, perakit: blokPerakit, simacf: blokSimAcf, boxdiff: blokBoxDiff, berantai: blokBerantai, corong: blokCorong };
+
+  // ---------- tanda cheat sheet, pilihan ganda, diagram buka-tutup ----------
+  function rBlok(b) {
+    const isi = RENDER[b.t](b);
+    if (!b.cs) return isi;
+    const fl = b.cs === "op" ? '<span class="flag op">Opsional</span>' : '<span class="flag kr">Krusial</span>';
+    return `<div class="cs-blok"><div class="cs-tanda">${b.csAsal ? `<span class="cs-asal">${b.csAsal}</span>` : '<span class="cs-lbl">Masuk cheat sheet</span>'}${fl}</div>${isi}</div>`;
+  }
+  function blokPilih(b) {
+    const id = "pl" + Math.random().toString(36).slice(2, 7);
+    return `<div class="kartu pilih" data-pilih="${id}" data-benar="${b.benar}">${b.judul ? `<div class="jdl">${b.judul}</div>` : ""}<div class="pl-soal">${b.soal}</div>
+      <div class="pl-opsi">${b.opsi.map((o, i) => `<button class="pl-o" data-o="${i}">${o}</button>`).join("")}</div><div class="pl-bahas" hidden>${b.bahas}</div></div>`;
+  }
+  function blokBuka(b) {
+    return `<div class="kartu buka">${b.judul ? `<div class="jdl">${b.judul}</div>` : ""}<div class="tengah bk-aksi"><button class="tbl alt kecil" data-bkall="1">Buka semua</button> <button class="tbl alt kecil" data-bkall="0">Tutup semua</button></div>
+      <div class="bk-alur">${b.langkah.map((x, i) => `${i ? '<div class="bk-panah">↓</div>' : ""}<details class="bk-node ${x.tipe === "d" ? "bk-d" : ""}"><summary><span class="bk-no">${i + 1}</span><span class="bk-jd">${x.judul}</span><span class="bk-sub">${x.ringkas || ""}</span></summary><div class="bk-isi">${x.isi}</div></details>`).join("")}</div></div>`;
+  }
+  document.addEventListener("click", (e) => {
+    const o = e.target.closest(".pl-o");
+    if (o) {
+      const box = o.closest(".pilih"), benar = +box.dataset.benar;
+      box.querySelectorAll(".pl-o").forEach((x) => { x.disabled = true; x.classList.toggle("pl-ok", +x.dataset.o === benar); });
+      if (+o.dataset.o !== benar) o.classList.add("pl-no");
+      const bh = box.querySelector(".pl-bahas"); bh.hidden = false;
+      bh.insertAdjacentHTML("afterbegin", `<p class="tengah"><b class="${+o.dataset.o === benar ? "naik" : "turun"}">${+o.dataset.o === benar ? "Tepat." : "Belum tepat."}</b></p>`);
+      tipeset(bh);
+    }
+    const ba = e.target.closest("[data-bkall]");
+    if (ba) ba.closest(".buka").querySelectorAll("details").forEach((d) => { d.open = ba.dataset.bkall === "1"; });
+  });
+  window.addEventListener("beforeprint", () => document.querySelectorAll(".buka details, .pr-riwayat details").forEach((d) => { d.open = true; }));
+  const VIS = { duo: (b) => `<div class="duo">${b.isi.map((x) => rBlok(x)).join("")}</div>`, pilih: blokPilih, buka: blokBuka, salin: blokSalin, alir: blokAlir, posisi: blokPosisi, perakit: blokPerakit, simacf: blokSimAcf, boxdiff: blokBoxDiff, berantai: blokBerantai, corong: blokCorong };
 
   const RENDER = {
     teks: (b) => b.html,
@@ -730,7 +786,7 @@
     let h = `<div class="kepala"><h1>${L.judul}</h1>${L.meta ? `<div class="meta">${L.meta}</div>` : ""}</div>`;
     if (L.cetak) h += `<div class="tengah-cetak"><button class="tbl" data-cetak>Cetak atau simpan PDF (A5)</button><div class="mu" style="font-size:14px;margin-top:6px">Kalau tombol tidak bereaksi (di dalam Claude), buka versi GitHub Pages atau file lokal lalu tekan Ctrl+P.</div></div>`;
     if (L.kenapa) h += `<div class="kenapa j">${L.kenapa}</div>`;
-    (L.blok || []).forEach((b) => { h += RENDER[b.t](b); });
+    (L.blok || []).forEach((b) => { h += rBlok(b); });
     h += `<div class="bawah">${prev ? `<a class="tbl alt" href="#${prev.id}">Sebelumnya</a>` : "<span></span>"}
       <div class="tengah">${L.no ? `<button class="tbl ${selesai.has(L.id) ? "alt" : ""}" data-selesai>${selesai.has(L.id) ? "Sudah ditandai selesai" : "Tandai selesai lalu lanjut"}</button>` : ""}</div>
       ${next ? `<a class="tbl" href="#${next.id}">Lanjut: ${next.no || ""} ${next.judul}</a>` : "<span></span>"}</div>`;
